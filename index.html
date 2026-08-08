@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Industry Sales Mastery Simulator</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
+        body { font-family: 'Inter', sans-serif; background-color: #f8fafc; }
+        .chat-container::-webkit-scrollbar { width: 6px; }
+        .chat-container::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        .critique-box { animation: slideIn 0.3s ease-out; }
+        @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .active-tab { border-bottom: 3px solid #6366f1; color: #6366f1; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const DEFAULT_INDUSTRIES = {
+            WEBSITE: {
+                id: 'WEBSITE',
+                label: 'Website Building',
+                icon: 'fa-code',
+                isDefault: true,
+                prospects: [
+                    { type: "E-Commerce Store", needs: "Tier 3", context: "on Wix, losing sales due to slow checkout" },
+                    { type: "Local Service", needs: "Tier 2", context: "on Webflow, tired of monthly subscription hikes" },
+                    { type: "Portfolio", needs: "Tier 1", context: "wants simple hosting but is worried about ownership" }
+                ],
+                objections: ["It's cheaper on Squarespace", "Can I just update it myself?", "Why do I need managed hosting?"],
+                keyTerms: ["asset", "ownership", "aov", "conversion", "insurance"]
+            },
+            PHOTOGRAPHY: {
+                id: 'PHOTOGRAPHY',
+                label: 'Photography',
+                icon: 'fa-camera',
+                isDefault: true,
+                prospects: [
+                    { type: "High-End Wedding", needs: "Full Day", context: "worried about photo delivery and long-term storage" },
+                    { type: "Corporate Event", needs: "Brand Package", context: "needs fast turnaround and full commercial rights" },
+                    { type: "Portrait Client", needs: "Studio Session", context: "comparing prices with a budget high-street photographer" }
+                ],
+                objections: ["Your session fee is double the other guy's", "Do I get the RAW files?", "What if I don't like any of the shots?"],
+                keyTerms: ["commercial rights", "retouching", "composition", "lighting", "timeless"]
+            },
+            APPLE_SUPPORT: {
+                id: 'APPLE_SUPPORT',
+                label: 'Apple Tech Support',
+                icon: 'fa-laptop-medical',
+                isDefault: true,
+                prospects: [
+                    { type: "Creative Studio", needs: "Fleet Managed", context: "running old Intel Macs and needs to upgrade to M3" },
+                    { type: "Executive", needs: "VIP Support", context: "ecosystem is broken; iCloud and sync issues are costing time" },
+                    { type: "Small Business", needs: "Security Audit", context: "concerned about data privacy and device management" }
+                ],
+                objections: ["Can't I just go to the Genius Bar?", "Is AppleCare+ not enough?", "Why is your hourly rate higher than standard IT?"],
+                keyTerms: ["ecosystem", "m-series", "deployment", "mdm", "productivity", "downtime"]
+            }
+        };
+
+        const App = () => {
+            const [industries, setIndustries] = useState(() => {
+                const saved = localStorage.getItem('sales_sim_industries');
+                if (saved) {
+                    try { return JSON.parse(saved); } catch(e) {}
+                }
+                return DEFAULT_INDUSTRIES;
+            });
+
+            const [currentIndustry, setCurrentIndustry] = useState(() => {
+                const list = Object.values(industries);
+                return list.length > 0 ? list[0] : DEFAULT_INDUSTRIES.WEBSITE;
+            });
+
+            const [focusArea, setFocusArea] = useState("");
+            const [businessName, setBusinessName] = useState(() => localStorage.getItem('sales_sim_business_name') || '');
+            const [client, setClient] = useState(null);
+            const [messages, setMessages] = useState([]);
+            const [userInput, setUserInput] = useState("");
+            const [isTyping, setIsTyping] = useState(false);
+            const [lastCritique, setLastCritique] = useState(null);
+            const [score, setScore] = useState({ confidence: 50, conversion: 10 });
+            const [apiKey, setApiKey] = useState(() => localStorage.getItem('sales_sim_api_key') || '');
+            const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+            const [showHelpModal, setShowHelpModal] = useState(false);
+            const [tempApiKey, setTempApiKey] = useState('');
+            const [showPassword, setShowPassword] = useState(false);
+
+            // Industry Manager State
+            const [showIndustryModal, setShowIndustryModal] = useState(false);
+            const [editingIndustryId, setEditingIndustryId] = useState(null);
+            const [indForm, setIndForm] = useState({
+                label: '',
+                icon: 'fa-briefcase',
+                prospectType: '',
+                prospectContext: '',
+                prospectNeeds: '',
+                objections: '',
+                keyTerms: ''
+            });
+            const [generatingField, setGeneratingField] = useState(null);
+            const [labelError, setLabelError] = useState(false);
+
+            const chatEndRef = useRef(null);
+
+            const ICON_PRESETS = [
+                'fa-briefcase', 'fa-code', 'fa-camera', 'fa-laptop-medical',
+                'fa-chart-line', 'fa-house', 'fa-heart-pulse', 'fa-car',
+                'fa-graduation-cap', 'fa-scale-balanced', 'fa-bullhorn', 'fa-wrench',
+                'fa-solar-panel', 'fa-cart-shopping', 'fa-utensils', 'fa-gem'
+            ];
+
+            const handleGenerateField = async (fieldKey) => {
+                if (!indForm.label.trim()) {
+                    setLabelError(true);
+                    setTimeout(() => setLabelError(false), 3500);
+                    return;
+                }
+
+                setGeneratingField(fieldKey);
+                const indName = indForm.label.trim();
+
+                const getLocalFallback = (key) => {
+                    const lowerName = indName.toLowerCase();
+                    
+                    if (key === 'icon') {
+                        if (lowerName.includes('tech') || lowerName.includes('code') || lowerName.includes('software') || lowerName.includes('saas') || lowerName.includes('web')) return 'fa-code';
+                        if (lowerName.includes('health') || lowerName.includes('medical') || lowerName.includes('care') || lowerName.includes('doctor')) return 'fa-heart-pulse';
+                        if (lowerName.includes('house') || lowerName.includes('estate') || lowerName.includes('home') || lowerName.includes('realt')) return 'fa-house';
+                        if (lowerName.includes('finance') || lowerName.includes('growth') || lowerName.includes('money') || lowerName.includes('invest')) return 'fa-chart-line';
+                        if (lowerName.includes('auto') || lowerName.includes('car') || lowerName.includes('vehicle')) return 'fa-car';
+                        if (lowerName.includes('law') || lowerName.includes('legal') || lowerName.includes('attorney')) return 'fa-scale-balanced';
+                        if (lowerName.includes('marketing') || lowerName.includes('ad') || lowerName.includes('agency')) return 'fa-bullhorn';
+                        if (lowerName.includes('food') || lowerName.includes('restaurant') || lowerName.includes('dining')) return 'fa-utensils';
+                        if (lowerName.includes('retail') || lowerName.includes('shop') || lowerName.includes('e-comm') || lowerName.includes('store')) return 'fa-cart-shopping';
+                        if (lowerName.includes('solar') || lowerName.includes('energy') || lowerName.includes('power')) return 'fa-solar-panel';
+                        if (lowerName.includes('photo') || lowerName.includes('media') || lowerName.includes('video')) return 'fa-camera';
+                        if (lowerName.includes('edu') || lowerName.includes('school') || lowerName.includes('coach')) return 'fa-graduation-cap';
+                        if (lowerName.includes('repair') || lowerName.includes('service') || lowerName.includes('maint')) return 'fa-wrench';
+                        if (lowerName.includes('luxury') || lowerName.includes('jewel')) return 'fa-gem';
+                        return ICON_PRESETS[Math.floor(Math.random() * ICON_PRESETS.length)];
+                    }
+
+                    if (key === 'prospectType') return `Enterprise ${indName} Client`;
+                    if (key === 'prospectNeeds') return `Custom ${indName} Service Retainer`;
+                    if (key === 'prospectContext') return `struggling with inefficient ${indName.toLowerCase()} systems and looking for a reliable high-ROI partner`;
+                    if (key === 'objections') return `How does your ${indName.toLowerCase()} solution compare in price to competitors?\nWhat is the timeline to see a measurable return on investment?\nWe already have a partial system in place, why switch now?`;
+                    if (key === 'keyTerms') return `roi, scalability, retention, efficiency, compliance, integration, competitive advantage`;
+                    return '';
+                };
+
+                if (apiKey) {
+                    try {
+                        const prompts = {
+                            icon: `Select the single best matching FontAwesome icon class from this exact list: [${ICON_PRESETS.join(', ')}]. Industry: "${indName}". Return ONLY the icon class name (e.g. fa-briefcase).`,
+                            prospectType: `Provide a realistic target client or business type for a company selling in the "${indName}" industry. 3-6 words max. Return ONLY the title string.`,
+                            prospectNeeds: `Provide a realistic service tier or product requirement needed by a prospect in the "${indName}" industry. 2-5 words max. Return ONLY the text.`,
+                            prospectContext: `Provide a realistic 1-sentence situation/challenge a prospective buyer in "${indName}" is experiencing. Return ONLY the sentence.`,
+                            objections: `List 3 realistic sales objections a client in the "${indName}" industry would raise. Separate each objection with a line break. Return ONLY the objections.`,
+                            keyTerms: `List 6-8 key technical or business terminology words relevant to selling in the "${indName}" industry, separated by commas. Return ONLY the comma-separated words.`
+                        };
+
+                        const promptText = fieldKey === 'all' 
+                            ? `Generate realistic sales scenario data for the industry "${indName}". Reply as a valid JSON object with keys: "icon" (must be one from [${ICON_PRESETS.join(', ')}]), "prospectType" (3-6 words), "prospectNeeds" (2-5 words), "prospectContext" (1 sentence), "objections" (string with 3 line-separated objections), "keyTerms" (string with 6-8 comma-separated terms). Format strictly as JSON without markdown.`
+                            : prompts[fieldKey];
+
+                        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+                            method: "POST",
+                            headers: {
+                                "Content-Type": "application/json",
+                                "Authorization": `Bearer ${apiKey}`
+                            },
+                            body: JSON.stringify({
+                                model: "gpt-4o-mini",
+                                messages: [{ role: "system", content: "You are an expert sales curriculum generator. Return precise text matching user instructions." }, { role: "user", content: promptText }],
+                                max_tokens: fieldKey === 'all' ? 300 : 100
+                            })
+                        });
+
+                        const data = await response.json();
+                        const text = data.choices?.[0]?.message?.content?.trim();
+
+                        if (text) {
+                            if (fieldKey === 'all') {
+                                try {
+                                    const cleanedText = text.replace(/```json/g, '').replace(/```/g, '').trim();
+                                    const parsed = JSON.parse(cleanedText);
+                                    setIndForm(prev => ({
+                                        ...prev,
+                                        icon: ICON_PRESETS.includes(parsed.icon) ? parsed.icon : getLocalFallback('icon'),
+                                        prospectType: parsed.prospectType || getLocalFallback('prospectType'),
+                                        prospectNeeds: parsed.prospectNeeds || getLocalFallback('prospectNeeds'),
+                                        prospectContext: parsed.prospectContext || getLocalFallback('prospectContext'),
+                                        objections: parsed.objections || getLocalFallback('objections'),
+                                        keyTerms: parsed.keyTerms || getLocalFallback('keyTerms')
+                                    }));
+                                } catch (e) {
+                                    setIndForm(prev => ({
+                                        ...prev,
+                                        icon: getLocalFallback('icon'),
+                                        prospectType: getLocalFallback('prospectType'),
+                                        prospectNeeds: getLocalFallback('prospectNeeds'),
+                                        prospectContext: getLocalFallback('prospectContext'),
+                                        objections: getLocalFallback('objections'),
+                                        keyTerms: getLocalFallback('keyTerms')
+                                    }));
+                                }
+                            } else if (fieldKey === 'icon') {
+                                const matchedIcon = ICON_PRESETS.find(i => text.includes(i)) || getLocalFallback('icon');
+                                setIndForm(prev => ({ ...prev, icon: matchedIcon }));
+                            } else {
+                                setIndForm(prev => ({ ...prev, [fieldKey]: text }));
+                            }
+                        } else {
+                            throw new Error("No response text");
+                        }
+                    } catch (err) {
+                        if (fieldKey === 'all') {
+                            setIndForm(prev => ({
+                                ...prev,
+                                icon: getLocalFallback('icon'),
+                                prospectType: getLocalFallback('prospectType'),
+                                prospectNeeds: getLocalFallback('prospectNeeds'),
+                                prospectContext: getLocalFallback('prospectContext'),
+                                objections: getLocalFallback('objections'),
+                                keyTerms: getLocalFallback('keyTerms')
+                            }));
+                        } else {
+                            setIndForm(prev => ({ ...prev, [fieldKey]: getLocalFallback(fieldKey) }));
+                        }
+                    }
+                } else {
+                    setTimeout(() => {
+                        if (fieldKey === 'all') {
+                            setIndForm(prev => ({
+                                ...prev,
+                                icon: getLocalFallback('icon'),
+                                prospectType: getLocalFallback('prospectType'),
+                                prospectNeeds: getLocalFallback('prospectNeeds'),
+                                prospectContext: getLocalFallback('prospectContext'),
+                                objections: getLocalFallback('objections'),
+                                keyTerms: getLocalFallback('keyTerms')
+                            }));
+                        } else {
+                            setIndForm(prev => ({ ...prev, [fieldKey]: getLocalFallback(fieldKey) }));
+                        }
+                        setGeneratingField(null);
+                    }, 250);
+                    return;
+                }
+
+                setGeneratingField(null);
+            };
+
+            const GenerateBtn = ({ fieldKey, label = "Generate" }) => (
+                <button
+                    type="button"
+                    onClick={() => handleGenerateField(fieldKey)}
+                    disabled={generatingField !== null}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-400 hover:text-indigo-300 bg-indigo-950/60 hover:bg-indigo-900/80 px-2 py-0.5 rounded-md border border-indigo-500/30 transition-all disabled:opacity-50"
+                    title={`Generate content related to "${indForm.label || 'Industry Name'}"`}
+                >
+                    <i className={`fas ${generatingField === fieldKey || generatingField === 'all' ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'} text-[9px]`}></i>
+                    <span>{generatingField === fieldKey ? 'Generating...' : label}</span>
+                </button>
+            );
+
+            const generateClient = (industry = currentIndustry) => {
+                const pros = (industry.prospects && industry.prospects.length > 0)
+                    ? industry.prospects[Math.floor(Math.random() * industry.prospects.length)]
+                    : { type: "Prospect", needs: "Consultation", context: "looking for expert guidance" };
+
+                const newClient = {
+                    name: ["Sarah", "Marcus", "Elena", "David", "Chloe", "Robert", "Jordan", "Alex"][Math.floor(Math.random() * 8)],
+                    business: pros.type,
+                    context: pros.context,
+                    industryId: industry.id
+                };
+                
+                let opening = `Hi! I'm ${newClient.name}. I'm looking for help with ${newClient.business}. Currently, I'm ${newClient.context}.`;
+                if (focusArea) {
+                    opening += ` Specifically, I'm really concerned about ${focusArea}.`;
+                }
+                const targetName = businessName.trim() ? businessName : "your service";
+                opening += ` Why should I choose ${targetName}?`;
+
+                setClient(newClient);
+                setMessages([{ role: "client", text: opening }]);
+                setScore({ confidence: 50, conversion: 10 });
+                setLastCritique(null);
+            };
+
+            useEffect(() => { generateClient(); }, []);
+            useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+            const openAddIndustryModal = () => {
+                setEditingIndustryId(null);
+                setIndForm({
+                    label: '',
+                    icon: 'fa-briefcase',
+                    prospectType: 'Target Client',
+                    prospectContext: 'looking for a reliable service provider but concerned about costs and ROI',
+                    prospectNeeds: 'Premium Service',
+                    objections: "Why should we switch from our current provider?\nYour pricing seems higher than market average\nHow quickly can we see measurable results?",
+                    keyTerms: "roi, value, performance, reliability, efficiency, guarantee"
+                });
+                setShowIndustryModal(true);
+            };
+
+            const openEditIndustryModal = (ind) => {
+                setEditingIndustryId(ind.id);
+                const firstProspect = (ind.prospects && ind.prospects[0]) ? ind.prospects[0] : {};
+                setIndForm({
+                    label: ind.label,
+                    icon: ind.icon || 'fa-briefcase',
+                    prospectType: firstProspect.type || 'Target Client',
+                    prospectContext: firstProspect.context || '',
+                    prospectNeeds: firstProspect.needs || '',
+                    objections: (ind.objections || []).join('\n'),
+                    keyTerms: (ind.keyTerms || []).join(', ')
+                });
+                setShowIndustryModal(true);
+            };
+
+            const handleSaveIndustry = () => {
+                if (!indForm.label.trim()) return;
+
+                const id = editingIndustryId || 'CUSTOM_' + Date.now();
+                const objList = indForm.objections.split('\n').map(s => s.trim()).filter(Boolean);
+                const termsList = indForm.keyTerms.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
+                const newIndustry = {
+                    id,
+                    label: indForm.label.trim(),
+                    icon: indForm.icon,
+                    isDefault: false,
+                    prospects: [
+                        {
+                            type: indForm.prospectType || "Target Prospect",
+                            needs: indForm.prospectNeeds || "Solution",
+                            context: indForm.prospectContext || "evaluating new partners"
+                        }
+                    ],
+                    objections: objList.length > 0 ? objList : ["Can you break down the ROI?", "Why should we pick your solution?"],
+                    keyTerms: termsList.length > 0 ? termsList : ["value", "roi", "quality"]
+                };
+
+                const updated = { ...industries, [id]: newIndustry };
+                setIndustries(updated);
+                localStorage.setItem('sales_sim_industries', JSON.stringify(updated));
+                setCurrentIndustry(newIndustry);
+                generateClient(newIndustry);
+                setShowIndustryModal(false);
+            };
+
+            const handleDeleteIndustry = (id) => {
+                if (Object.keys(industries).length <= 1) return;
+
+                const updated = { ...industries };
+                delete updated[id];
+                setIndustries(updated);
+                localStorage.setItem('sales_sim_industries', JSON.stringify(updated));
+
+                if (currentIndustry.id === id) {
+                    const nextInd = Object.values(updated)[0] || DEFAULT_INDUSTRIES.WEBSITE;
+                    setCurrentIndustry(nextInd);
+                    generateClient(nextInd);
+                }
+            };
+
+            const handleResetIndustries = () => {
+                setIndustries(DEFAULT_INDUSTRIES);
+                localStorage.removeItem('sales_sim_industries');
+                setCurrentIndustry(DEFAULT_INDUSTRIES.WEBSITE);
+                generateClient(DEFAULT_INDUSTRIES.WEBSITE);
+                setShowIndustryModal(false);
+            };
+
+            const analyzeResponse = (text) => {
+                const lower = text.toLowerCase();
+                let feedback = { positive: [], improvements: [], scoreDelta: 0 };
+
+                if (text.length > 100) {
+                    feedback.positive.push("Great depth in your explanation.");
+                    feedback.scoreDelta += 10;
+                }
+
+                (currentIndustry.keyTerms || []).forEach(term => {
+                    if (lower.includes(term.toLowerCase())) {
+                        feedback.positive.push(`Strong use of industry-standard term: "${term}"`);
+                        feedback.scoreDelta += 15;
+                    }
+                });
+
+                if (focusArea && lower.includes(focusArea.toLowerCase())) {
+                    feedback.positive.push(`Excellent. You addressed the specific focus area: "${focusArea}"`);
+                    feedback.scoreDelta += 20;
+                } else if (focusArea) {
+                    feedback.improvements.push(`Try to weave in your thoughts on "${focusArea}" specifically.`);
+                }
+
+                return feedback;
+            };
+
+            const handleSend = () => {
+                if (!userInput.trim()) return;
+
+                const critique = analyzeResponse(userInput);
+                setLastCritique(critique);
+
+                const newMessages = [...messages, { role: "user", text: userInput }];
+                setMessages(newMessages);
+                setUserInput("");
+                setIsTyping(true);
+
+                const activeObjections = currentIndustry.objections || ["Why should I trust your offer?"];
+
+                if (apiKey) {
+                    fetch("https://api.openai.com/v1/chat/completions", {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Authorization": `Bearer ${apiKey}`
+                        },
+                        body: JSON.stringify({
+                            model: "gpt-4o-mini",
+                            messages: [
+                                {
+                                    role: "system",
+                                    content: `You are playing a prospective client in a sales call with ${businessName.trim() || 'a sales representative'}. Industry: ${currentIndustry.label}. Client Profile: ${client?.business}, context: ${client?.context}. Keep responses brief (1-3 sentences) and realistic, raising objections or asking clarifying questions based on the salesperson's reply.`
+                                },
+                                ...newMessages.map(m => ({ role: m.role === 'client' ? 'assistant' : 'user', content: m.text }))
+                            ],
+                            max_tokens: 150
+                        })
+                    })
+                    .then(res => res.json())
+                    .then(data => {
+                        const reply = data.choices?.[0]?.message?.content || activeObjections[Math.floor(Math.random() * activeObjections.length)];
+                        setMessages(prev => [...prev, { role: "client", text: reply }]);
+                        setIsTyping(false);
+                        setScore(prev => ({
+                            confidence: Math.min(100, Math.max(0, prev.confidence + (critique.scoreDelta > 5 ? 8 : -5))),
+                            conversion: Math.min(100, Math.max(0, prev.conversion + Math.floor(critique.scoreDelta / 2)))
+                        }));
+                    })
+                    .catch(() => {
+                        const obj = activeObjections[Math.floor(Math.random() * activeObjections.length)];
+                        setMessages(prev => [...prev, { role: "client", text: obj }]);
+                        setIsTyping(false);
+                    });
+                } else {
+                    setTimeout(() => {
+                        const obj = activeObjections[Math.floor(Math.random() * activeObjections.length)];
+                        setMessages(prev => [...prev, { role: "client", text: obj }]);
+                        setIsTyping(false);
+                        setScore(prev => ({
+                            confidence: Math.min(100, Math.max(0, prev.confidence + (critique.scoreDelta > 5 ? 8 : -5))),
+                            conversion: Math.min(100, Math.max(0, prev.conversion + Math.floor(critique.scoreDelta / 2)))
+                        }));
+                    }, 1200);
+                }
+            };
+
+            const handleSaveApiKey = () => {
+                const trimmed = tempApiKey.trim();
+                setApiKey(trimmed);
+                if (trimmed) {
+                    localStorage.setItem('sales_sim_api_key', trimmed);
+                } else {
+                    localStorage.removeItem('sales_sim_api_key');
+                }
+                setShowApiKeyModal(false);
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col md:flex-row h-screen overflow-hidden">
+                    {/* Sidebar */}
+                    <div className="w-full md:w-96 bg-slate-900 text-white p-6 flex flex-col shadow-2xl z-20">
+                        <div className="flex items-center justify-between mb-6">
+                            <div>
+                                <h1 className="text-xl font-bold text-indigo-400 flex items-center">
+                                    <i className="fas fa-headset mr-3"></i>Sales Master AI
+                                </h1>
+                                {businessName && (
+                                    <p className="text-xs text-slate-400 mt-1 truncate max-w-[220px]">
+                                        Representing: <span className="text-slate-200 font-medium">{businessName}</span>
+                                    </p>
+                                )}
+                            </div>
+                            <button 
+                                onClick={() => setShowHelpModal(true)} 
+                                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors shadow-sm shrink-0" 
+                                title="How to use this simulator"
+                            >
+                                <i className="fas fa-question text-sm"></i>
+                            </button>
+                        </div>
+                        
+                        <div className="space-y-4 mb-6">
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-1">Your Business Name</label>
+                                <input 
+                                    type="text"
+                                    value={businessName}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setBusinessName(val);
+                                        localStorage.setItem('sales_sim_business_name', val);
+                                    }}
+                                    placeholder="e.g. Apex Media, DevStudio..."
+                                    className="w-full bg-slate-800 border border-slate-700 rounded-lg p-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white placeholder-slate-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-1">Training Focus Area</label>
+                                <input 
+                                    type="text"
+                                    value={focusArea}
+                                    onChange={(e) => setFocusArea(e.target.value)}
+                                    placeholder="e.g. Objections, ROI, Tech depth..."
+                                    className="w-full bg-slate-800 border border-slate-700 rounded-lg p-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none text-white placeholder-slate-500"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="flex-grow overflow-y-auto space-y-6">
+                            <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-inner">
+                                <h2 className="text-xs font-bold text-slate-400 uppercase mb-2">Active Prospect</h2>
+                                <p className="text-lg font-bold">{client?.name}</p>
+                                <p className="text-xs text-indigo-300 italic">"{client?.context}"</p>
+                            </div>
+
+                            {lastCritique && (
+                                <div className="critique-box space-y-3 p-4 bg-indigo-950/30 rounded-xl border border-indigo-500/30">
+                                    <h3 className="text-xs font-bold text-indigo-400 uppercase">Coach's Live Feedback</h3>
+                                    {lastCritique.positive.map((p, i) => (
+                                        <div key={i} className="flex gap-2 text-[11px] text-green-400">
+                                            <i className="fas fa-check-circle mt-0.5"></i>
+                                            <span>{p}</span>
+                                        </div>
+                                    ))}
+                                    {lastCritique.improvements.map((imp, i) => (
+                                        <div key={i} className="flex gap-2 text-[11px] text-slate-400">
+                                            <i className="fas fa-lightbulb mt-0.5 text-yellow-500"></i>
+                                            <span>{imp}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+
+                            <div className="pt-4 space-y-4">
+                                <h3 className="text-xs font-bold text-slate-400 uppercase">Live Performance</h3>
+                                <div className="space-y-4">
+                                    <div>
+                                        <div className="flex justify-between text-[10px] mb-1">
+                                            <span>Communication Skill</span>
+                                            <span>{score.confidence}%</span>
+                                        </div>
+                                        <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                                            <div className="h-full bg-indigo-500 transition-all duration-500" style={{width: `${score.confidence}%`}}></div>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="flex justify-between text-[10px] mb-1">
+                                            <span>Closing Probability</span>
+                                            <span>{score.conversion}%</span>
+                                        </div>
+                                        <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                                            <div className="h-full bg-emerald-500 transition-all duration-500" style={{width: `${score.conversion}%`}}></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="pt-2">
+                                <button 
+                                    onClick={() => { setTempApiKey(apiKey); setShowApiKeyModal(true); }}
+                                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all border ${
+                                        apiKey 
+                                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20' 
+                                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700 hover:text-white'
+                                    }`}
+                                    title="Configure API Key"
+                                >
+                                    <i className="fas fa-key text-xs"></i>
+                                    <span>{apiKey ? 'API Key Active' : 'Configure API Key'}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <button onClick={() => generateClient()} className="mt-6 w-full py-3 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-bold transition-all shadow-lg active:scale-95">
+                            New Scenario
+                        </button>
+                    </div>
+
+                    {/* API Key Modal */}
+                    {showApiKeyModal && (
+                        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <div className="bg-slate-900 border border-slate-800 text-white rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200">
+                                <div className="flex justify-between items-center border-b border-slate-800 pb-4">
+                                    <h2 className="text-lg font-bold flex items-center gap-2 text-indigo-400">
+                                        <i className="fas fa-key"></i> API Key Settings
+                                    </h2>
+                                    <button onClick={() => setShowApiKeyModal(false)} className="text-slate-400 hover:text-white transition-colors">
+                                        <i className="fas fa-times"></i>
+                                    </button>
+                                </div>
+                                <p className="text-xs text-slate-400 leading-relaxed">
+                                    Connect your OpenAI API key for live AI sales roleplay responses. Your key is stored locally in your browser and never sent to any intermediary server.
+                                </p>
+                                <div className="space-y-2">
+                                    <label className="text-[11px] font-bold uppercase text-slate-400 tracking-wider">OpenAI API Key</label>
+                                    <div className="relative">
+                                        <input 
+                                            type={showPassword ? "text" : "password"}
+                                            value={tempApiKey}
+                                            onChange={(e) => setTempApiKey(e.target.value)}
+                                            placeholder="sk-..."
+                                            className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none pr-10"
+                                        />
+                                        <button 
+                                            type="button"
+                                            onClick={() => setShowPassword(!showPassword)}
+                                            className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-200 text-xs"
+                                        >
+                                            <i className={`fas ${showPassword ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="flex gap-3 pt-2">
+                                    {apiKey && (
+                                        <button 
+                                            onClick={() => { setTempApiKey(''); handleSaveApiKey(); }}
+                                            className="px-4 py-2.5 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-semibold transition-colors"
+                                        >
+                                            Clear Key
+                                        </button>
+                                    )}
+                                    <button 
+                                        onClick={handleSaveApiKey}
+                                        className="flex-grow py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition-all shadow-md active:scale-95"
+                                    >
+                                        Save Configuration
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                    
+                    {/* Help / How to Use Modal */}
+                    {showHelpModal && (
+                        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <div className="bg-slate-900 border border-slate-800 text-white rounded-2xl w-full max-w-2xl p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+                                <div className="flex justify-between items-center border-b border-slate-800 pb-4">
+                                    <h2 className="text-lg font-bold flex items-center gap-2 text-indigo-400">
+                                        <i className="fas fa-book-open"></i> How to Use the Simulator
+                                    </h2>
+                                    <button onClick={() => setShowHelpModal(false)} className="text-slate-400 hover:text-white transition-colors">
+                                        <i className="fas fa-times text-lg"></i>
+                                    </button>
+                                </div>
+                                
+                                <div className="space-y-4 text-sm text-slate-300">
+                                    <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">
+                                        <h3 className="text-white font-bold mb-2 flex items-center gap-2"><i className="fas fa-1 text-indigo-400"></i> Setup & Configuration</h3>
+                                        <p className="text-xs leading-relaxed">Start by entering your <strong>Business Name</strong> and a <strong>Training Focus Area</strong> (e.g., handling price objections) in the left sidebar. For the most realistic experience, click <strong>Configure API Key</strong> and add your OpenAI API key so the prospect can dynamically respond to your exact pitch.</p>
+                                    </div>
+
+                                    <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">
+                                        <h3 className="text-white font-bold mb-2 flex items-center gap-2"><i className="fas fa-2 text-indigo-400"></i> Customize Your Industry</h3>
+                                        <p className="text-xs leading-relaxed">Use the top tabs to switch between target industries. Click <strong>Add / Edit Tabs</strong> to create custom scenarios. You can define the prospect's pain points, common objections, and key industry terms. Use the <i className="fas fa-wand-magic-sparkles text-indigo-400 mx-1"></i> <strong>Auto-Fill</strong> buttons to let AI generate these for you.</p>
+                                    </div>
+
+                                    <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">
+                                        <h3 className="text-white font-bold mb-2 flex items-center gap-2"><i className="fas fa-3 text-indigo-400"></i> Start Pitching</h3>
+                                        <p className="text-xs leading-relaxed">Type your sales pitch in the chat box at the bottom. The AI prospect will respond with realistic objections based on the industry settings. Try to overcome their concerns, ask discovery questions, and close the deal.</p>
+                                    </div>
+
+                                    <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">
+                                        <h3 className="text-white font-bold mb-2 flex items-center gap-2"><i className="fas fa-4 text-indigo-400"></i> Real-Time Feedback</h3>
+                                        <p className="text-xs leading-relaxed">Watch the sidebar as you chat. The <strong>Coach's Live Feedback</strong> will highlight when you successfully use industry keywords or address your focus area. Keep an eye on your <strong>Communication Skill</strong> and <strong>Closing Probability</strong> meters as they adjust based on your performance!</p>
+                                    </div>
+                                </div>
+
+                                <div className="pt-4 flex justify-end border-t border-slate-800">
+                                    <button 
+                                        onClick={() => setShowHelpModal(false)}
+                                        className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition-all shadow-md active:scale-95"
+                                    >
+                                        Got it, let's go!
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {showIndustryModal && (
+                        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <div className="bg-slate-900 border border-slate-800 text-white rounded-2xl w-full max-w-2xl p-6 shadow-2xl space-y-5 my-6 max-h-[90vh] overflow-y-auto">
+                                <div className="flex justify-between items-center border-b border-slate-800 pb-4">
+                                    <div>
+                                        <h2 className="text-lg font-bold flex items-center gap-2 text-indigo-400">
+                                            <i className="fas fa-sliders"></i> {editingIndustryId ? 'Edit Practice Industry' : 'Add New Industry Tab'}
+                                        </h2>
+                                        <p className="text-xs text-slate-400 mt-1">Configure practice scenarios, objections, and vocabulary terms for your target market.</p>
+                                    </div>
+                                    <button onClick={() => setShowIndustryModal(false)} className="text-slate-400 hover:text-white transition-colors">
+                                        <i className="fas fa-times text-lg"></i>
+                                    </button>
+                                </div>
+
+                                {}
+                                {labelError && (
+                                    <div className="bg-amber-500/10 border border-amber-500/40 text-amber-300 px-3 py-2 rounded-xl text-xs flex items-center gap-2 animate-bounce">
+                                        <i className="fas fa-exclamation-triangle text-amber-400"></i>
+                                        <span>Please enter an <strong>Industry Name / Tab Label</strong> first to generate related content!</span>
+                                    </div>
+                                )}
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="space-y-2">
+                                        <div className="flex justify-between items-center">
+                                            <label className="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Industry Name / Tab Label</label>
+                                            <button 
+                                                type="button"
+                                                onClick={() => handleGenerateField('all')}
+                                                disabled={generatingField !== null}
+                                                className="text-[10px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-all shadow-sm active:scale-95 disabled:opacity-50"
+                                            >
+                                                <i className={`fas ${generatingField === 'all' ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`}></i>
+                                                <span>{generatingField === 'all' ? 'Auto-Filling...' : 'Auto-Fill All'}</span>
+                                            </button>
+                                        </div>
+                                        <input 
+                                            type="text"
+                                            value={indForm.label}
+                                            onChange={(e) => setIndForm({...indForm, label: e.target.value})}
+                                            placeholder="e.g. SaaS Sales, Real Estate, Consulting..."
+                                            className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                                        />
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <div className="flex justify-between items-center">
+                                            <label className="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Tab Icon</label>
+                                            <GenerateBtn fieldKey="icon" label="Auto Icon" />
+                                        </div>
+                                        <div className="flex gap-2 overflow-x-auto py-1 no-scrollbar">
+                                            {ICON_PRESETS.map(iconName => (
+                                                <button
+                                                    key={iconName}
+                                                    type="button"
+                                                    onClick={() => setIndForm({...indForm, icon: iconName})}
+                                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 text-sm transition-all ${
+                                                        indForm.icon === iconName 
+                                                        ? 'bg-indigo-600 border-indigo-400 text-white scale-110' 
+                                                        : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <i className={`fas ${iconName}`}></i>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-3 bg-slate-800/60 p-4 rounded-xl border border-slate-700/60">
+                                    <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wider">Prospect Profile Definition</h3>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        <div>
+                                            <div className="flex justify-between items-center mb-1">
+                                                <label className="text-[10px] font-semibold text-slate-400 block">Prospect Business / Type</label>
+                                                <GenerateBtn fieldKey="prospectType" label="Generate" />
+                                            </div>
+                                            <input 
+                                                type="text"
+                                                value={indForm.prospectType}
+                                                onChange={(e) => setIndForm({...indForm, prospectType: e.target.value})}
+                                                placeholder="e.g. High-Rise Commercial Landlord"
+                                                className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white"
+                                            />
+                                        </div>
+                                        <div>
+                                            <div className="flex justify-between items-center mb-1">
+                                                <label className="text-[10px] font-semibold text-slate-400 block">Service Package / Need</label>
+                                                <GenerateBtn fieldKey="prospectNeeds" label="Generate" />
+                                            </div>
+                                            <input 
+                                                type="text"
+                                                value={indForm.prospectNeeds}
+                                                onChange={(e) => setIndForm({...indForm, prospectNeeds: e.target.value})}
+                                                placeholder="e.g. Annual Retainer"
+                                                className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white"
+                                            />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="flex justify-between items-center mb-1">
+                                            <label className="text-[10px] font-semibold text-slate-400 block">Client Context / Specific Challenge</label>
+                                            <GenerateBtn fieldKey="prospectContext" label="Generate" />
+                                        </div>
+                                        <input 
+                                            type="text"
+                                            value={indForm.prospectContext}
+                                            onChange={(e) => setIndForm({...indForm, prospectContext: e.target.value})}
+                                            placeholder="e.g. losing clients due to long turnaround times and lack of reporting"
+                                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <div className="flex justify-between items-center">
+                                        <label className="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Common Client Objections (One per line)</label>
+                                        <GenerateBtn fieldKey="objections" label="Generate Objections" />
+                                    </div>
+                                    <textarea 
+                                        rows="3"
+                                        value={indForm.objections}
+                                        onChange={(e) => setIndForm({...indForm, objections: e.target.value})}
+                                        placeholder="Your pricing is 20% higher than competitors&#10;How do we know you can deliver on time?&#10;We already have an in-house provider"
+                                        className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-xs focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
+                                    />
+                                </div>
+
+                                <div className="space-y-2">
+                                    <div className="flex justify-between items-center">
+                                        <label className="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Key Vocabulary & Terms (Comma separated)</label>
+                                        <GenerateBtn fieldKey="keyTerms" label="Generate Terms" />
+                                    </div>
+                                    <input 
+                                        type="text"
+                                        value={indForm.keyTerms}
+                                        onChange={(e) => setIndForm({...indForm, keyTerms: e.target.value})}
+                                        placeholder="e.g. roi, latency, retention, SLA, scalability, cap rate"
+                                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
+                                    />
+                                </div>
+
+                                {/* Active Tabs List */}
+                                <div className="pt-2 border-t border-slate-800">
+                                    <h3 className="text-xs font-bold text-slate-400 uppercase mb-3">Active Industry Tabs</h3>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
+                                        {Object.values(industries).map((ind) => {
+                                            const canDelete = Object.keys(industries).length > 1;
+                                            return (
+                                                <div key={ind.id} className="flex items-center justify-between bg-slate-800/80 p-2.5 rounded-lg border border-slate-700/60">
+                                                    <div className="flex items-center gap-2 truncate">
+                                                        <i className={`fas ${ind.icon} text-indigo-400 text-xs`}></i>
+                                                        <span className="text-xs font-medium truncate">{ind.label}</span>
+                                                    </div>
+                                                    <div className="flex gap-1 shrink-0">
+                                                        <button 
+                                                            onClick={() => openEditIndustryModal(ind)}
+                                                            className="p-1 hover:text-indigo-400 text-slate-400 transition-colors"
+                                                            title="Edit Industry"
+                                                        >
+                                                            <i className="fas fa-pencil text-xs"></i>
+                                                        </button>
+                                                        {canDelete && (
+                                                            <button 
+                                                                onClick={() => handleDeleteIndustry(ind.id)}
+                                                                className="p-1 hover:text-red-400 text-slate-400 transition-colors"
+                                                                title="Delete Industry"
+                                                            >
+                                                                <i className="fas fa-trash text-xs"></i>
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="flex gap-3 pt-2 items-center justify-between">
+                                    <button 
+                                        type="button"
+                                        onClick={handleResetIndustries}
+                                        className="text-xs text-slate-400 hover:text-red-400 underline transition-colors"
+                                    >
+                                        Reset to Defaults
+                                    </button>
+                                    <div className="flex gap-2">
+                                        <button 
+                                            type="button"
+                                            onClick={() => setShowIndustryModal(false)}
+                                            className="px-4 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 text-xs font-semibold transition-colors"
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button 
+                                            type="button"
+                                            onClick={handleSaveIndustry}
+                                            disabled={!indForm.label.trim()}
+                                            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-all shadow-md active:scale-95"
+                                        >
+                                            {editingIndustryId ? 'Update Industry' : 'Add Industry Tab'}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Main Interaction Area */}
+                    <div className="flex-grow flex flex-col bg-white overflow-hidden">
+                        {/* Dynamic Industry Tabs Bar */}
+                        <div className="flex items-center bg-slate-50 border-b overflow-x-auto no-scrollbar">
+                            <div className="flex flex-grow overflow-x-auto no-scrollbar">
+                                {Object.values(industries).map((ind) => {
+                                    const canDelete = Object.keys(industries).length > 1;
+                                    const isActive = currentIndustry.id === ind.id;
+                                    return (
+                                        <div 
+                                            key={ind.id}
+                                            onClick={() => {
+                                                setCurrentIndustry(ind);
+                                                generateClient(ind);
+                                            }}
+                                            className={`group px-5 py-3 text-xs font-bold transition-all flex items-center gap-2 border-b-2 shrink-0 cursor-pointer ${
+                                                isActive 
+                                                ? 'border-indigo-600 text-indigo-600 bg-white' 
+                                                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/60'
+                                            }`}
+                                        >
+                                            <i className={`fas ${ind.icon}`}></i>
+                                            <span>{ind.label}</span>
+                                            {canDelete && (
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        handleDeleteIndustry(ind.id);
+                                                    }}
+                                                    className="ml-1 p-0.5 rounded-full hover:bg-slate-200 hover:text-red-600 text-slate-400 opacity-60 group-hover:opacity-100 transition-all"
+                                                    title={`Delete ${ind.label} tab`}
+                                                >
+                                                    <i className="fas fa-times text-[11px]"></i>
+                                                </button>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                            <div className="p-2 border-l border-slate-200 bg-white shrink-0 flex items-center gap-2">
+                                <button 
+                                    onClick={openAddIndustryModal}
+                                    className="px-3 py-2 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+                                    title="Add or Manage Practice Industries"
+                                >
+                                    <i className="fas fa-plus"></i>
+                                    <span className="hidden sm:inline">Add / Edit Tabs</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="flex-grow overflow-y-auto p-6 space-y-4 chat-container bg-slate-50">
+                            {messages.map((m, i) => (
+                                <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                    <div className={`max-w-[80%] p-4 rounded-2xl shadow-sm ${
+                                        m.role === 'user' 
+                                        ? 'bg-indigo-600 text-white rounded-tr-none' 
+                                        : 'bg-white text-slate-800 rounded-tl-none border border-slate-200'
+                                    }`}>
+                                        <p className="text-sm leading-relaxed whitespace-pre-wrap">{m.text}</p>
+                                    </div>
+                                </div>
+                            ))}
+                            {isTyping && (
+                                <div className="flex justify-start">
+                                    <div className="bg-white p-4 rounded-2xl rounded-tl-none border border-slate-200">
+                                        <div className="flex gap-1">
+                                            <div className="w-1.5 h-1.5 bg-slate-300 rounded-full animate-bounce"></div>
+                                            <div className="w-1.5 h-1.5 bg-slate-300 rounded-full animate-bounce" style={{animationDelay: '0.2s'}}></div>
+                                            <div className="w-1.5 h-1.5 bg-slate-300 rounded-full animate-bounce" style={{animationDelay: '0.4s'}}></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                            <div ref={chatEndRef} />
+                        </div>
+
+                        <div className="p-4 border-t bg-white">
+                            <div className="max-w-4xl mx-auto flex gap-4 items-end">
+                                <textarea 
+                                    rows="1"
+                                    value={userInput}
+                                    onChange={(e) => setUserInput(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+                                    placeholder={`Pitch your ${currentIndustry.label} expertise...`}
+                                    className="flex-grow p-4 rounded-xl border border-slate-200 focus:ring-2 focus:indigo-500 outline-none resize-none text-sm bg-slate-50"
+                                />
+                                <button 
+                                    onClick={handleSend}
+                                    disabled={!userInput.trim()}
+                                    className="w-12 h-12 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:bg-slate-200 transition-colors flex items-center justify-center shrink-0"
+                                >
+                                    <i className="fas fa-paper-plane"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
